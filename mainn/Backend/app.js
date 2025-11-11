@@ -12,6 +12,7 @@ import rideRoute from './src/routes/ride-routes.js'
 import insightsRoute from './src/routes/insights-routes.js'
 import mlRoutes from './src/routes/ml-routes.js'
 import client from 'prom-client'
+import axios from 'axios'
 
 
 
@@ -34,6 +35,12 @@ const httpDuration = new client.Histogram({
 })
 register.registerMetric(httpCounter)
 register.registerMetric(httpDuration)
+const mlUp = new client.Gauge({
+  name: 'ml_service_up',
+  help: 'ML service availability (1 up, 0 down)',
+  labelNames: ['service']
+})
+register.registerMetric(mlUp)
 app.use(cors({
     origin: (origin, cb) => {
       // Allow undefined origin for tools like curl or same-origin
@@ -76,6 +83,25 @@ app.use('/ride',rideRoute)
 app.use('/insights',insightsRoute)
 app.use('/ml', mlRoutes)
 
+// Periodically check ML services and update Prometheus gauges (additive; no route behavior changes)
+const CHECK_MS = 15000
+async function checkMLServices(){
+  const checks = [
+    { name: 'forecast', url: process.env.ML_FORECAST_URL || 'http://localhost:8000/forecast' },
+    { name: 'accept', url: process.env.PREDICT_URL || 'http://localhost:8002/predict' },
+  ]
+  await Promise.all(checks.map(async (c)=>{
+    try{
+      await axios({ method:'get', url: c.url, timeout: 1000 })
+      mlUp.set({ service: c.name }, 1)
+    }catch{
+      mlUp.set({ service: c.name }, 0)
+    }
+  }))
+}
+setInterval(checkMLServices, CHECK_MS)
+checkMLServices().catch(()=>{})
+
 // Prometheus metrics endpoint
 app.get('/metrics', async (_req, res) => {
   try{
@@ -84,6 +110,10 @@ app.get('/metrics', async (_req, res) => {
   }catch(err){
     res.status(500).send('metrics_error')
   }
+})
+
+app.get('/healthz', (_req, res) => {
+  res.status(200).send('OK')
 })
 
 export {app} 
